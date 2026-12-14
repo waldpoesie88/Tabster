@@ -32,38 +32,41 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
-function getRootDomain(hostname) {
-  let cleanHost = hostname.replace(/^www\./, '');
-  let parts = cleanHost.split('.');
-  if (parts.length <= 2) return cleanHost;
-  
-  let secondLevel = parts[parts.length - 2];
-  let topLevel = parts[parts.length - 1];
-  if (topLevel.length === 2 && ['co', 'com', 'org', 'net', 'gov', 'edu', 'ac'].includes(secondLevel)) {
-    return parts.slice(-3).join('.');
-  }
-  return parts.slice(-2).join('.');
-}
-
 function isTabProtected(tab, whitelist) {
   if (!whitelist || whitelist.length === 0) return false;
+  return whitelist.some(entry => entry.type === 'tab' && entry.tabId === tab.id);
+}
 
-  if (whitelist.some(entry => entry.type === 'tab' && entry.tabId === tab.id)) {
-    return true;
+function normalizeUrlForMatch(url) {
+  if (!url) return null;
+  try {
+    let u = new URL(url);
+    u.searchParams.delete('t');
+    u.searchParams.delete('si');
+    u.searchParams.delete('feature');
+    u.searchParams.delete('pp');
+    [...u.searchParams.keys()].forEach(k => {
+      if (k.startsWith('utm_')) u.searchParams.delete(k);
+    });
+    u.searchParams.sort();
+    return u.origin + u.pathname + (u.search || '') + (u.hash || '');
+  } catch (e) {
+    return url;
   }
+}
 
-  if (tab.url) {
-    try {
-      let parsed = new URL(tab.url);
-      let tabRoot = getRootDomain(parsed.hostname);
-      return whitelist.some(entry => {
-        let rawRule = typeof entry === 'string' ? entry : entry.rule;
-        let ruleDomain = rawRule.replace(/^\*\./, '');
-        return ruleDomain === tabRoot || parsed.hostname === ruleDomain || parsed.hostname.endsWith('.' + ruleDomain);
-      });
-    } catch (e) {}
+function findTabByUrl(entryUrl, allTabs, excludeIds) {
+  if (!entryUrl) return null;
+  let exact = allTabs.find(t => t.url === entryUrl && !excludeIds.has(t.id));
+  if (exact) return exact;
+  let entryNorm = normalizeUrlForMatch(entryUrl);
+  if (entryNorm) {
+    let normalized = allTabs.find(t =>
+      t.url && !excludeIds.has(t.id) && normalizeUrlForMatch(t.url) === entryNorm
+    );
+    if (normalized) return normalized;
   }
-  return false;
+  return null;
 }
 
 // Бережно будим только индивидуально защищенные (зеленые) вкладки при старте браузера
@@ -76,20 +79,25 @@ async function restoreGreenTabs() {
   let allTabs = await chrome.tabs.query({});
   let updated = false;
 
+  let claimedIds = new Set();
   for (let entry of tabRules) {
     let targetTab = allTabs.find(t => t.id === entry.tabId);
     if (!targetTab && entry.url) {
-      targetTab = allTabs.find(t => t.url === entry.url);
+      targetTab = findTabByUrl(entry.url, allTabs, claimedIds);
       if (targetTab) {
         entry.tabId = targetTab.id;
         entry.rule = `tab_${targetTab.id}`;
         updated = true;
       }
     }
+    if (targetTab) claimedIds.add(targetTab.id);
 
-    if (targetTab && targetTab.discarded) {
-      await chrome.tabs.reload(targetTab.id);
-      await new Promise(resolve => setTimeout(resolve, 1200));
+    if (targetTab) {
+      try { await chrome.tabs.update(targetTab.id, { autoDiscardable: false }); } catch (e) {}
+      if (targetTab.discarded) {
+        await chrome.tabs.reload(targetTab.id);
+        await new Promise(resolve => setTimeout(resolve, 1200));
+      }
     }
   }
 
@@ -114,11 +122,14 @@ async function checkAndSuspendTabs() {
 
   for (let tab of allTabs) {
     if (tab.url && !tab.url.startsWith('edge://') && !tab.url.startsWith('chrome://')) {
-      if (isTabProtected(tab, whitelist)) continue;
+      if (isTabProtected(tab, whitelist)) {
+        try { await chrome.tabs.update(tab.id, { autoDiscardable: false }); } catch (e) {}
+        continue;
+      }
 
       let idleTime = now - (tab.lastAccessed || now);
       if (idleTime > timeLimitMs) {
-        await chrome.tabs.discard(tab.id);
+        try { await chrome.tabs.discard(tab.id); } catch (e) {}
       }
     }
   }

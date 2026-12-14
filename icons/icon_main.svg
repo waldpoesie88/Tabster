@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Графитово-чёрный фон от края до края -->
+  <rect x="0" y="0" width="128" height="128" rx="22" fill="#181a20"/>
+
+  <!-- Доминирующая жёлтая буква T (чуть сдвинута влево для баланса) -->
+  <rect x="16" y="20" width="76" height="19" rx="5" fill="#facc15"/>
+  <rect x="44" y="20" width="20" height="88" rx="5" fill="#facc15"/>
+
+  <!-- Изящная тонкая контурная буква b справа снизу -->
+  <path d="M 76 54 V 104 M 76 80 C 76 69 98 69 98 86 C 98 103 76 103 76 92" 
+        fill="none" stroke="#fde047" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.9"/>
+</svg>

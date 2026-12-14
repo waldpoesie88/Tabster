@@ -7,7 +7,8 @@ const localPdfIcon = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/sv
 const localFileIcon = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1' y='1' width='11' height='14' rx='2' fill='%23757575'/%3E%3Cpath d='M3.5 5h6M3.5 7.5h6M3.5 10h3' stroke='white' stroke-width='1.2' stroke-linecap='round'/%3E%3Cpath d='M7 10.5h3l1 1h4v3.5a1 1 0 01-1 1H7a1 1 0 01-1-1v-3.5a1 1 0 011-1z' fill='%23fbbc04' stroke='%23fff' stroke-width='0.6'/%3E%3C/svg%3E";
 // Иконка системных страниц браузера (edge://, chrome://) — синяя шестеренка
 const systemPageIcon = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%230078d4'%3E%3Cpath d='M9.4 1.5l.4 1.6c.4.2.8.4 1.1.7l1.6-.5 1.4 2.4-1.2 1.1c.1.4.1.8.1 1.2s0 .8-.1 1.2l1.2 1.1-1.4 2.4-1.6-.5c-.3.3-.7.5-1.1.7l-.4 1.6H6.6l-.4-1.6c-.4-.2-.8-.4-1.1-.7l-1.6.5-1.4-2.4 1.2-1.1c-.1-.4-.1-.8-.1-1.2s0-.8.1-1.2L2.1 5.7l1.4-2.4 1.6.5c.3-.3.7-.5 1.1-.7l.4-1.6h2.8zM8 5.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z'/%3E%3C/svg%3E";
-
+// Иконка новой вкладки (чистый лист со знаком плюс)
+const newTabIcon = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='1' width='12' height='14' rx='2.5' fill='%230ea5e9'/%3E%3Cpath d='M8 5v6M5 8h6' stroke='white' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E";
 
 let currentLang = "en";
 
@@ -49,7 +50,6 @@ const translations = {
     tipUnmute: "Включить звук обратно",
        tipWlNone: "Защитить вкладку от усыпления",
     tipWlPage: "Вкладка защищена от усыпления в текущей сессии",
-    tipWlDomain: "Все активные вкладки домена {domain} защищены от усыпления в текущей сессии",
     tipSleep: "Усыпить вкладку",
     tipClose: "Закрыть насовсем"
   },
@@ -90,7 +90,6 @@ const translations = {
     tipUnmute: "Unmute tab",
     tipWlNone: "Protect tab from suspension",
     tipWlPage: "Tab protected from suspension during current session",
-    tipWlDomain: "All active {domain} tabs are protected from suspension during current session",
     tipSleep: "Suspend tab",
     tipClose: "Close tab"
   }
@@ -126,21 +125,44 @@ function parseTabUrl(url) {
   return null;
 }
 
+function normalizeUrlForMatch(url) {
+  if (!url) return null;
+  try {
+    let u = new URL(url);
+    u.searchParams.delete('t');
+    u.searchParams.delete('si');
+    u.searchParams.delete('feature');
+    u.searchParams.delete('pp');
+    [...u.searchParams.keys()].forEach(k => {
+      if (k.startsWith('utm_')) u.searchParams.delete(k);
+    });
+    u.searchParams.sort();
+    return u.origin + u.pathname + (u.search || '') + (u.hash || '');
+  } catch (e) {
+    return url;
+  }
+}
+
+function findTabByUrl(entryUrl, allTabs, excludeIds) {
+  if (!entryUrl) return null;
+  // 1. Точное совпадение
+  let exact = allTabs.find(t => t.url === entryUrl && !excludeIds.has(t.id));
+  if (exact) return exact;
+  // 2. Нормализованное совпадение (игнорирует t=, utm_*, порядок параметров)
+  let entryNorm = normalizeUrlForMatch(entryUrl);
+  if (entryNorm) {
+    let normalized = allTabs.find(t =>
+      t.url && !excludeIds.has(t.id) && normalizeUrlForMatch(t.url) === entryNorm
+    );
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
 // Проверяем статус защиты: передаем весь объект вкладки tab
 function getProtectionStatus(tab) {
   let hasTab = whitelistItems.some(item => item.type === 'tab' && item.tabId === tab.id);
-  if (hasTab) return 'page'; // Индивидуальная защита всегда приоритетнее общей
-
-  let info = parseTabUrl(tab.url);
-  if (info) {
-    let hasDomain = whitelistItems.some(item => {
-      let ruleDomain = item.rule.replace(/^\*\./, '');
-      return ruleDomain === info.hostname || info.hostname.endsWith('.' + ruleDomain);
-    });
-    if (hasDomain) return 'domain';
-  }
-  
-  return 'none';
+  return hasTab ? 'page' : 'none';
 }
 
 async function refreshTabsData() {
@@ -153,6 +175,12 @@ async function refreshTabsData() {
   whitelistItems = whitelistItems.filter(item => {
     // 1. Удаляем устаревший формат записей (type === 'page'), который вызывал дубликаты
     if (item.type === 'page') {
+      needsSave = true;
+      return false;
+    }
+    // 1b. Удаляем доменные записи (функция удалена) — конвертируем в индивидуальные
+    //     для открытых сейчас вкладок этого домена
+    if (item.type === 'domain') {
       needsSave = true;
       return false;
     }
@@ -169,9 +197,14 @@ async function refreshTabsData() {
     if (item.type === 'tab') {
       let liveTab = openTabMap.get(item.tabId);
       
-      // Если по старому ID вкладка не найдена (например, после перезапуска браузера) — ищем её по сохраненному URL
+      // Если по старому ID вкладка не найдена — ищем по URL (с нормализацией)
       if (!liveTab && item.url) {
-        liveTab = allOpenTabs.find(t => t.url === item.url);
+        let claimedIds = new Set(
+          whitelistItems
+            .filter(m => m.type === 'tab' && m.tabId !== item.tabId)
+            .map(m => m.tabId)
+        );
+        liveTab = findTabByUrl(item.url, allOpenTabs, claimedIds);
         if (liveTab) {
           item.tabId = liveTab.id;
           item.rule = `tab_${liveTab.id}`;
@@ -189,7 +222,11 @@ async function refreshTabsData() {
         item.url = liveTab.url;
         needsSave = true;
       }
-      if (liveTab.title && item.title !== liveTab.title) {
+      let realTitle = liveTab.title
+        && !liveTab.title.startsWith('http://')
+        && !liveTab.title.startsWith('https://')
+        && !/^[\w.-]+\.[a-z]{2,}$/i.test(liveTab.title);  // не просто домен
+      if (realTitle && item.title !== liveTab.title) {
         item.title = liveTab.title;
         needsSave = true;
       }
@@ -209,18 +246,39 @@ async function refreshTabsData() {
   
   cachedTabs.active = allOpenTabs.filter(tab => {
     if (tab.audible || tab.pinned || tab.discarded || !tab.url) return false;
-    return !tab.url.startsWith('edge://settings') && !tab.url.startsWith('chrome://settings');
+    return true;
   });
   cachedTabs.active.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
 
   cachedTabs.sleep = allOpenTabs.filter(tab => {
     if (!tab.discarded || !tab.url) return false;
-    return !tab.url.startsWith('edge://settings') && !tab.url.startsWith('chrome://settings');
+    return true;
   });
   cachedTabs.sleep.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
 
   let currentQuery = document.getElementById('tab-search').value.toLowerCase().trim();
   updateUILists(currentQuery);
+}
+
+async function pickNextActiveTab(currentTab) {
+  const inSameWindow = t => t.windowId === currentTab.windowId;
+
+  // 1. Следующая в той же категории (audio или active)
+  const currentList = (currentTab.audible ? cachedTabs.audio : cachedTabs.active).filter(inSameWindow);
+  const idx = currentList.findIndex(t => t.id === currentTab.id);
+  if (idx !== -1 && currentList[idx + 1]) return currentList[idx + 1];
+
+  // 2. Первая в другой живой категории
+  const otherList = (currentTab.audible ? cachedTabs.active : cachedTabs.audio).filter(inSameWindow);
+  if (otherList.length > 0) return otherList[0];
+
+  // 3. Fallback: любая другая вкладка в этом окне (pinned, системная, что угодно)
+  const siblings = await chrome.tabs.query({ windowId: currentTab.windowId });
+  const other = siblings.find(t => t.id !== currentTab.id);
+  if (other) return other;
+
+  // 4. Открываем новую вкладку (как Chrome при закрытии последней)
+  return await chrome.tabs.create({ windowId: currentTab.windowId });
 }
 
 let refreshTimeout = null;
@@ -331,7 +389,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // Автообновление списков в реальном времени без мигания кнопок при смене заголовка (например, в Telegram)
-  chrome.tabs.onUpdated.addListener((tabId, changeInfo, updatedTab) => {
+  chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, updatedTab) => {
     // 1. Если изменился ТОЛЬКО заголовок (например, мигает "Новое сообщение" в Telegram) — обновляем только текст, не перерисовывая кнопки!
     if (changeInfo.title && !changeInfo.status && changeInfo.audible === undefined && changeInfo.discarded === undefined) {
       let row = document.querySelector(`.tab-item[data-tab-id="${tabId}"]`);
@@ -339,11 +397,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         let titleEl = row.querySelector('.tab-title-text');
         if (titleEl) titleEl.textContent = changeInfo.title;
       }
-      // Обновляем заголовок и в кэше
       ['audio', 'active', 'sleep'].forEach(group => {
         let cached = cachedTabs[group].find(t => t.id === tabId);
         if (cached) cached.title = changeInfo.title;
       });
+      let wlEntry = whitelistItems.find(item => item.type === 'tab' && item.tabId === tabId);
+      if (wlEntry && changeInfo.title !== wlEntry.title) {
+        wlEntry.title = changeInfo.title;
+        await chrome.storage.local.set({ whitelist: whitelistItems });
+      }
       return;
     }
 
@@ -453,8 +515,8 @@ function renderWhitelistUI(query = "") {
 
     let icon = document.createElement('img');
     icon.className = 'tab-icon';
-    let cleanDomain = item.rule.replace('*.', '');
-    let domainIcon = 'https://www.google.com' + '/s2/favicons?sz=64&domain=' + cleanDomain;
+    let iconPageUrl = item.url || ('https://' + item.rule.replace('*.', ''));
+    let domainIcon = `chrome-extension://${chrome.runtime.id}/_favicon/?pageUrl=${encodeURIComponent(iconPageUrl)}&size=64`;
 
     icon.src = item.favIconUrl || domainIcon;
     icon.onerror = () => {
@@ -621,6 +683,14 @@ function updateUILists(query) {
   let sleepHeader = document.getElementById('header-sleep');
   let sleepArrow = document.getElementById('arrow-sleep');
 
+  // 1. Запоминаем текущую прокрутку всех списков и окна до перерисовки
+  let savedScrolls = {
+    window: window.scrollY,
+    audio: audioList ? audioList.scrollTop : 0,
+    heavy: heavyList ? heavyList.scrollTop : 0,
+    sleep: sleepList ? sleepList.scrollTop : 0
+  };
+
   let filteredAudio = cachedTabs.audio.filter(tab => matchesQuery(tab, query));
   let filteredActive = cachedTabs.active.filter(tab => matchesQuery(tab, query));
   let filteredSleep = cachedTabs.sleep.filter(tab => matchesQuery(tab, query));
@@ -629,8 +699,6 @@ function updateUILists(query) {
   document.getElementById('count-heavy').textContent = `(${filteredActive.length})`;
   document.getElementById('count-sleep').textContent = `(${filteredSleep.length})`;
 
-  // При поиске (query !== "") временно показываем все списки с результатами,
-  // но НЕ трогаем класс .collapsed, чтобы после очистки поиска всё вернулось как было!
   if (filteredAudio.length === 0) {
     if (audioList) audioList.style.display = 'none';
     if (audioHeader) audioHeader.style.display = 'none';
@@ -671,6 +739,12 @@ function updateUILists(query) {
   }
 
   adjustSidePanelLayout();
+
+  // 2. Возвращаем прокрутку ровно на прежнее место после пересчёта высоты
+  if (audioList) audioList.scrollTop = savedScrolls.audio;
+  if (heavyList) heavyList.scrollTop = savedScrolls.heavy;
+  if (sleepList) sleepList.scrollTop = savedScrolls.sleep;
+  window.scrollTo(0, savedScrolls.window);
 }
 
 // Динамический расчет идеальной высоты списков в боковой панели без пустоты и вытеснения
@@ -739,27 +813,6 @@ function matchesQuery(tab, query) {
   return title.includes(query) || url.includes(query);
 }
 
-async function saveTabPosition(tab) {
-  if (tab.url && (tab.url.startsWith('edge://') || tab.url.startsWith('chrome://'))) return;
-  if (tab.url && tab.url.includes('://youtube.com')) {
-    try {
-      let response = await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: () => {
-          let video = document.querySelector('video');
-          return video ? Math.floor(video.currentTime) : null;
-        }
-      });
-      let seconds = response?.[0]?.result;
-      if (seconds && seconds > 0) {
-        let baseUrl = tab.url.split('&t=')[0];
-        let separator = baseUrl.includes('?') ? '&' : '?';
-        let smartUrl = `${baseUrl}${separator}t=${seconds}s`;
-        await chrome.tabs.update(tab.id, { url: smartUrl });
-      }
-    } catch (e) { console.log("Ошибка сохранения:", e); }
-  }
-}
 function renderTabList(tabs, container, type) {
   let now = Date.now();
   let t = translations[currentLang];
@@ -772,7 +825,7 @@ function renderTabList(tabs, container, type) {
 
     let protection = getProtectionStatus(tab);
 
-    if (tab.active && type === "active") {
+    if (tab.active && type !== "sleep") {
       item.classList.add('current-active');
     }
 
@@ -787,14 +840,18 @@ function renderTabList(tabs, container, type) {
     if (lowerUrl.startsWith('file://')) {
       // Локальный файл с диска компьютера
       icon.src = lowerUrl.endsWith('.pdf') ? localPdfIcon : localFileIcon;
+    } else if (lowerUrl.includes('//newtab') || lowerUrl.includes('//new-tab')) {
+      // Новая вкладка браузера
+      icon.src = newTabIcon;
     } else if (lowerUrl.startsWith('edge://') || lowerUrl.startsWith('chrome://')) {
       // Системные страницы браузера (расширения, настройки, загрузки)
       icon.src = systemPageIcon;
     } else {
       // Обычный сайт
       let urlInfoForIcon = parseTabUrl(tab.url);
+      let proto = 'https:' + '//';
       let siteIcon = urlInfoForIcon 
-        ? ('https://www.google.com' + '/s2/favicons?sz=64&domain=' + urlInfoForIcon.hostname) 
+        ? `chrome-extension://${chrome.runtime.id}/_favicon/?pageUrl=${encodeURIComponent(proto + urlInfoForIcon.hostname)}&size=64` 
         : fallbackIcon;
 
       icon.src = tab.favIconUrl || siteIcon;
@@ -811,12 +868,20 @@ function renderTabList(tabs, container, type) {
     let titleText = document.createElement('span');
     titleText.className = 'tab-title-text';
     
-    // Если после сна браузер потерял заголовок или подставил сырой URL — показываем аккуратное имя сайта
+    // Если после сна браузер потерял заголовок или подставил сырой URL — 
     let displayTitle = tab.title || '';
-    if (!displayTitle || displayTitle.startsWith('http://') || displayTitle.startsWith('https://')) {
+    let looksLikeBareDomain = displayTitle && /^[\w.-]+\.[a-z]{2,}$/i.test(displayTitle);
+
+    if (!displayTitle || looksLikeBareDomain 
+        || displayTitle.startsWith('http://') || displayTitle.startsWith('https://')) {
       let infoForTitle = parseTabUrl(tab.url);
-      displayTitle = infoForTitle ? `${infoForTitle.hostname} (${tab.url.replace(/^https?:\/\/(www\.)?/, '')})` : (tab.url || 'Tab');
+      let path = tab.url ? tab.url.replace(/^https?:\/\/(www\.)?/, '') : '';
+      // Если path отличается от голого домена — показываем его
+      displayTitle = (infoForTitle && path && path !== infoForTitle.hostname)
+        ? path
+        : (infoForTitle ? infoForTitle.hostname : (tab.url || 'Tab'));
     }
+
     titleText.textContent = displayTitle;
 
     infoBlock.appendChild(icon);
@@ -825,7 +890,8 @@ function renderTabList(tabs, container, type) {
 
     // Вешаем клик на ВСЮ строку item целиком, а не только на infoBlock
     item.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('button')) return; // Игнорируем клики по любым кнопкам действий справа
+      if (e.button !== 0) return;              // ← только левая кнопка
+      if (e.target.closest('button')) return;
       sessionStorage.removeItem('tabster_search_query');
       chrome.runtime.sendMessage({
         action: "switchToTab",
@@ -845,7 +911,7 @@ function renderTabList(tabs, container, type) {
     let timeSpan = document.createElement('span');
     timeSpan.className = 'time-idle';
     
-    if (tab.active && type === "active") {
+    if (tab.active && type !== "sleep") {
       timeSpan.textContent = t.watching;
       timeSpan.style.color = '#0078d4';
       timeSpan.style.fontWeight = 'bold';
@@ -906,11 +972,8 @@ function renderTabList(tabs, container, type) {
     if (urlInfo) {
       let wlBtn = document.createElement('button');
       wlBtn.innerHTML = '<span>🛡️</span>';
-      
-      if (type !== "sleep" && protection === 'domain') {
-        wlBtn.className = 'icon-btn wl-btn wl-domain';
-        wlBtn.title = t.tipWlDomain.replace('{domain}', urlInfo.hostname);
-      } else if (type !== "sleep" && protection === 'page') {
+
+      if (type !== "sleep" && protection === 'page') {
         wlBtn.className = 'icon-btn wl-btn wl-page';
         wlBtn.title = t.tipWlPage;
       } else {
@@ -919,14 +982,12 @@ function renderTabList(tabs, container, type) {
       }
 
       wlBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-
       wlBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
 
-        // Если вкладка спит — будим её и ставим защиту по ID вкладки
+        // Спящая: разбудить + защитить
         if (type === "sleep") {
-          if (!whitelistItems.some(item => item.type === 'tab' && item.tabId === tab.id) && 
-              !whitelistItems.some(item => item.rule === urlInfo.domainRule)) {
+          if (!whitelistItems.some(item => item.type === 'tab' && item.tabId === tab.id)) {
             whitelistItems.push({
               type: 'tab',
               tabId: tab.id,
@@ -937,13 +998,15 @@ function renderTabList(tabs, container, type) {
             });
             await chrome.storage.local.set({ whitelist: whitelistItems });
           }
-          chrome.tabs.reload(tab.id, {}, () => {
+          chrome.tabs.reload(tab.id, {}, async () => {
+            // ← добавлено: защитить от Chrome Memory Saver после пробуждения
+            try { await chrome.tabs.update(tab.id, { autoDiscardable: false }); } catch (e) {}
             setTimeout(refreshTabsData, 400);
           });
           return;
         }
 
-        // Цикл: Серый -> Зеленый (эта вкладка по ID) -> Синий (весь домен) -> Серый
+        // Обычная вкладка: 2-состоянийный toggle (серый ↔ зелёный)
         if (protection === 'none') {
           whitelistItems.push({
             type: 'tab',
@@ -953,24 +1016,13 @@ function renderTabList(tabs, container, type) {
             title: tab.title || urlInfo.hostname,
             favIconUrl: tab.favIconUrl || ''
           });
-        } else if (protection === 'page') {
-          whitelistItems = whitelistItems.filter(item => !(item.type === 'tab' && item.tabId === tab.id));
-          if (!whitelistItems.some(item => item.rule === urlInfo.domainRule)) {
-            whitelistItems.push({
-              type: 'domain',
-              rule: urlInfo.domainRule,
-              title: urlInfo.hostname,
-              favIconUrl: tab.favIconUrl || ''
-            });
-          }
+          // ← добавлено: защитить от Chrome Memory Saver
+          try { await chrome.tabs.update(tab.id, { autoDiscardable: false }); } catch (e) {}
         } else {
-          whitelistItems = whitelistItems.filter(item => 
-            item.rule !== urlInfo.domainRule && 
-            item.rule !== urlInfo.hostname && 
-            !(item.type === 'tab' && item.tabId === tab.id)
-          );
+          whitelistItems = whitelistItems.filter(item => !(item.type === 'tab' && item.tabId === tab.id));
+          // ← добавлено: вернуть Chrome право усыплять
+          try { await chrome.tabs.update(tab.id, { autoDiscardable: true }); } catch (e) {}
         }
-
         await chrome.storage.local.set({ whitelist: whitelistItems });
         updateUILists(document.getElementById('tab-search').value.toLowerCase().trim());
       });
@@ -988,16 +1040,21 @@ function renderTabList(tabs, container, type) {
       let isSystemPage = tab.url && (tab.url.startsWith('edge://') || tab.url.startsWith('chrome://'));
       let isNewTab = tab.url && (tab.url.includes('//newtab') || tab.url.includes('//new-tab'));
       
-      if (tab.active || (isSystemPage && !isNewTab) || protection !== 'none') {
+      if ((isSystemPage && !isNewTab) || protection !== 'none') {
         sleepBtn.disabled = true;
       }
-      
+
       sleepBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
       sleepBtn.addEventListener('click', async (e) => {
-        e.stopPropagation(); 
+        e.stopPropagation();
         try {
-          await saveTabPosition(tab);
-          await chrome.tabs.discard(tab.id); 
+          if (tab.active) {
+            const next = await pickNextActiveTab(tab);
+            if (next && next.id !== tab.id) {
+              await chrome.tabs.update(next.id, { active: true });
+            }
+          }
+          await chrome.tabs.discard(tab.id);
           await refreshTabsData();
         } catch (err) { await refreshTabsData(); }
       });
@@ -1009,16 +1066,18 @@ function renderTabList(tabs, container, type) {
     closeBtn.innerHTML = '✕';
     closeBtn.title = t.tipClose;
     
-    if (tab.url && (tab.url.endsWith('//settings') || tab.url.endsWith('//settings/'))) {
-      closeBtn.disabled = true;
-    }
-    
     closeBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
     closeBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       try {
+        if (tab.active) {
+          const next = await pickNextActiveTab(tab);
+          if (next && next.id !== tab.id) {
+            await chrome.tabs.update(next.id, { active: true });
+          }
+        }
         await chrome.tabs.remove(tab.id);
-        await refreshTabsData(); // Мгновенное удаление строки без моргания окна
+        await refreshTabsData();
       } catch (err) { await refreshTabsData(); }
     });
 
@@ -1051,8 +1110,11 @@ if (cleanBtn) {
     if (!confirm(msg)) return;
 
     for (let tab of validTabsToSuspend) {
-      await saveTabPosition(tab);
-      await chrome.tabs.discard(tab.id);
+      try {
+        await chrome.tabs.discard(tab.id);
+      } catch (err) {
+        console.warn(`Не удалось усыпить tab ${tab.id}:`, err);
+      }
     }
 
     sessionStorage.removeItem('tabster_search_query');
