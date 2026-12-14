@@ -1,4 +1,4 @@
-# <img src="icons/icon48.png" width="32" align="center"> Tabster: Tab Sorter • Memory Saver
+# <img src="icons/icon48.png" width="32" align="center"> Tabster: Tab Sorter + Memory Saver
 
 A lightweight, fast, and privacy-focused extension for **Microsoft Edge** and **Google Chrome** that automatically sorts open tabs by activity and frees up RAM by suspending idle pages.
 
