@@ -13,10 +13,10 @@ A lightweight, fast, and privacy-focused extension for **Microsoft Edge** and **
 - **Bilingual UI & Font Scaling:** Instant switching between English and Russian interfaces, plus five font size presets.
 
 ## Screenshots
-![Smart Activity Sorting](Screenshots/Screenshot1.jpg)
-![Suspend & Protect Tabs](Screenshots/Screenshot2.jpg)
-![Audio Control & Live Search](Screenshots/Screenshot3.jpg)
-![Side Panel, Popup & Settings](Screenshots/Screenshot4.jpg)
+![Smart Activity Sorting](Screenshots/Screenshot%201.jpg)
+![Suspend & Protect Tabs](Screenshots/Screenshot%202.jpg)
+![Audio Control & Live Search](Screenshots/Screenshot%203.jpg)
+![Side Panel, Popup & Settings](Screenshots/Screenshot%204.jpg)
 
 ## Installation (Developer Mode)
 1. Download or clone this repository (or download the latest release archive).
